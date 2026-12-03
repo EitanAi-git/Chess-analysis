@@ -98,11 +98,12 @@ export class MaiaBatcher {
    * @param persist optional `{ get(key), putMany([[key, value]]) }` storage,
    *   so positions evaluated before an interruption are not evaluated again.
    */
-  constructor(codec, infer, { maxBatch = 48, persist = null } = {}) {
+  constructor(codec, infer, { maxBatch = 48, persist = null, onBatch = null } = {}) {
     this.codec = codec;
     this.infer = infer;
     this.maxBatch = maxBatch;
     this.persist = persist;
+    this.onBatch = onBatch;
     this.queue = [];
     this.cache = new Map();
     this.running = false;
@@ -164,6 +165,7 @@ export class MaiaBatcher {
         jobs.forEach((j, i) => j.resolve(results[i]));
         this.evaluated += n;
         if (this.persist) this.persist.putMany(jobs.map((j, i) => [j.key, results[i]]));
+        this.onBatch?.();
       } catch (err) {
         jobs.forEach((j) => j.reject(err));
       }

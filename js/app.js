@@ -52,21 +52,40 @@ function setProgress(title, frac, detail) {
   if (detail != null) $('#progress-detail').textContent = detail;
 }
 
+function killWorker() {
+  worker?.terminate();
+  worker = null;
+}
+
 function getWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   worker.addEventListener('message', (e) => {
     const m = e.data;
+    if (pending) pending.lastBeat = performance.now();
     if (m.type === 'loading') {
       $('#engine-status').textContent = `Maia-3 · downloading ${Math.round(m.progress * 100)}%`;
-      if (pending) setProgress('Downloading Maia-3…', m.progress, 'One-time download (≈46 MB), kept on this device for offline use.');
+      if (pending) {
+        pending.stage = 'downloading Maia-3';
+        setProgress('Downloading Maia-3…', m.progress, `One-time download, kept on this device for offline use. ${Math.round(m.progress * 100)}%`);
+      }
+    } else if (m.type === 'stage') {
+      if (pending) {
+        pending.stage = m.text.replace(/…$/, '').toLowerCase();
+        if (!pending.ready) setProgress(m.text, null, null);
+      }
     } else if (m.type === 'starting') {
-      if (pending) setProgress('Starting Maia-3…', 1, 'Checking whether your GPU can run Maia…');
+      if (pending) setProgress('Starting Maia-3…', 1, '');
     } else if (m.type === 'ready') {
       $('#engine-status').textContent = `Maia-3 · ${m.backend}`;
       $('#engine-status').classList.add('ok');
       $('#progress-backend').textContent = `Running on ${m.backend}`;
+      if (pending) { pending.ready = true; pending.backend = m.backend; }
+    } else if (m.type === 'heartbeat' && pending) {
+      if (!pending.ticked) setProgress('Analyzing moves…', null, `${m.positions} positions evaluated…`);
     } else if (m.type === 'progress' && pending) {
+      pending.ticked = true;
+      pending.stage = 'analyzing';
       if (!pending.firstTick) pending.firstTick = { t: performance.now(), done: m.done };
       const ft = pending.firstTick;
       const elapsed = (performance.now() - ft.t) / 1000;
@@ -81,12 +100,15 @@ function getWorker() {
     } else if (m.type === 'result' && pending?.id === m.id) {
       pending.resolve(m.result);
     } else if (m.type === 'error') {
-      if (pending && (m.id === undefined || pending.id === m.id)) pending.reject(new Error(m.message));
       $('#engine-status').textContent = 'Maia-3 · error';
+      if (pending && (m.id === undefined || pending.id === m.id)) engineFailed(m.message);
     }
   });
   worker.addEventListener('error', (e) => {
-    pending?.reject(new Error(e.message || 'The analysis worker crashed.'));
+    e.preventDefault?.();
+    if (!pending) { killWorker(); return; }
+    const where = e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : '';
+    engineFailed((e.message || 'The engine stopped unexpectedly') + where);
   });
   return worker;
 }
@@ -100,12 +122,61 @@ function formatTime(s) {
 
 let pending = null;
 let nextId = 1;
+const STALL_MS = 120_000;
+
 function runReview(game, level) {
   return new Promise((resolve, reject) => {
-    pending = { id: nextId++, resolve, reject };
-    getWorker().postMessage({ type: 'review', id: pending.id, game, level });
+    pending = { game, level, resolve, reject, attempts: 0 };
+    startAttempt();
   });
 }
+
+function startAttempt() {
+  const p = pending;
+  p.attempts++;
+  p.id = nextId++;
+  p.lastBeat = performance.now();
+  p.stage = 'starting Maia-3';
+  p.ready = false;
+  p.ticked = false;
+  p.firstTick = null;
+  p.cpuOnly = ls.get('engine') === 'cpu';
+  getWorker().postMessage({ type: 'review', id: p.id, game: p.game, level: p.level, cpuOnly: p.cpuOnly });
+}
+
+/**
+ * The engine crashed, stalled or reported an error. Try again (on the CPU if
+ * the GPU was involved), keeping the work already saved; give up after that.
+ */
+function engineFailed(reason) {
+  const p = pending;
+  if (!p) return;
+  killWorker();
+  // A crash while setting up or testing the GPU, or while running on it.
+  const gpuInvolved = !p.cpuOnly && (/gpu/i.test(p.stage) || /GPU/.test(p.backend || '') ||
+    (!p.ready && /starting|loading/.test(p.stage) && reason !== 'Failed to fetch' && !/download/i.test(reason)));
+  console.warn('Maia failed while', p.stage, ':', reason);
+  if (p.attempts < 3) {
+    if (gpuInvolved) ls.set('engine', 'cpu');
+    setProgress('Restarting Maia-3…', null,
+      gpuInvolved ? 'The GPU had a problem, switching to the CPU. Work done so far is kept.' : 'Work done so far is kept.');
+    setTimeout(() => { if (pending === p) startAttempt(); }, 1500);
+    return;
+  }
+  p.reject(new Error(`${reason} (while ${p.stage})`));
+}
+
+// Watchdog: if the engine goes silent for too long while the page is on
+// screen, treat it as stuck. (Hidden pages are paused by the phone.)
+setInterval(() => {
+  if (!pending || document.visibilityState !== 'visible') return;
+  if (performance.now() - pending.lastBeat > STALL_MS) {
+    engineFailed('Maia stopped responding');
+  }
+}, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && pending) pending.lastBeat = performance.now();
+});
 
 // Keep the screen on while Maia works (a sleeping phone pauses the page).
 let wakeLock = null;
@@ -163,8 +234,7 @@ async function startReview(pgnText, level = selectedLevel(), { resumed = false }
 
 $('#cancel-btn').addEventListener('click', () => {
   ls.del('pending-review');
-  worker?.terminate();
-  worker = null;
+  killWorker();
   $('#engine-status').textContent = 'Maia-3 · not loaded';
   $('#engine-status').classList.remove('ok');
   pending?.reject(new Error('cancelled'));
@@ -563,7 +633,7 @@ if ('serviceWorker' in navigator) {
 
 // Warm up Maia in the background if it is already stored on this device.
 caches?.match?.(new URL('models/maia3_webgpu.onnx', location.href).href).then((hit) => {
-  if (hit) getWorker().postMessage({ type: 'load' });
+  if (hit && !pending) getWorker().postMessage({ type: 'load', cpuOnly: ls.get('engine') === 'cpu' });
 }).catch(() => {});
 
 // ── Startup ───────────────────────────────────────────────────────────────

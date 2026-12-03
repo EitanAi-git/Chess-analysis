@@ -32,6 +32,21 @@ const SEARCH_ELO = 2600; // the strongest Maia: used as the "engine"
 const RATING_GRID = [600, 1000, 1400, 1800, 2200, 2600];
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
+/** Moves are analyzed a few at a time so progress (and saved work) is steady. */
+const POOL = 12;
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return out;
+}
+
 const shortFen = (fen) => fen.split(' ').slice(0, 4).join(' ');
 
 function playUci(fen, uci) {
@@ -223,15 +238,15 @@ export async function reviewGame(batcher, game, openings, { level = 'standard', 
   const tick = (phase) => onProgress({ phase, done: ++done, total: total * 2 });
 
   // Phase 1: engine-style scoring of every move.
-  const scored = await Promise.all(moves.map(async (m) => {
+  const scored = await mapPool(moves, POOL, async (m) => {
     const legal = new Chess(m.before).moves().length;
     const cands = await searcher.scoreMoves(m.before, [m.lan]);
     tick('Analyzing moves');
     return { legal, cands };
-  }));
+  });
 
   // Phase 2: how humans at each rating would play (Maia's policy).
-  const human = await Promise.all(moves.map(async (m, i) => {
+  const human = await mapPool(moves, POOL, async (m, i) => {
     const white = m.color === 'w';
     const self = white ? whiteElo : blackElo;
     const oppo = white ? blackElo : whiteElo;
@@ -254,7 +269,7 @@ export async function reviewGame(batcher, game, openings, { level = 'standard', 
       prob: probAt(evals[lo]) * (1 - t) + probAt(evals[hi]) * t,
       humanMove: near.policy[0],
     };
-  }));
+  });
 
   // Classify.
   const plies = [];

@@ -11,13 +11,21 @@ const base = new URL('../', import.meta.url);
 const MODEL_URL = new URL('models/maia3_webgpu.onnx', base);
 const MODEL_BYTES = 45_692_009;
 ort.env.wasm.wasmPaths = new URL('vendor/ort/', base).href;
+// Phones have a few fast cores and several slow ones; more than 4 threads
+// mostly adds memory.
 ort.env.wasm.numThreads = self.crossOriginIsolated
-  ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))
+  ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1))
   : 1;
 ort.env.logLevel = 'error';
 
 let ready = null;
 let backend = null;
+const stage = (text) => postMessage({ type: 'stage', text });
+
+// Report anything that escapes, so the page can say what went wrong.
+self.addEventListener('unhandledrejection', (e) => {
+  postMessage({ type: 'error', fatal: true, message: 'Engine error: ' + (e.reason?.message || String(e.reason)) });
+});
 
 async function fetchWithProgress(url, onProgress) {
   const res = await fetch(url);
@@ -69,15 +77,17 @@ async function selfTest(infer, codec, check) {
   return Number.isFinite(worst) && worst < 0.2;
 }
 
-async function createSession(model, codec, check) {
+async function createSession(model, codec, check, cpuOnly) {
   const opts = { graphOptimizationLevel: 'basic' };
-  let gpuNote = '';
-  if (self.navigator?.gpu) {
+  let gpuNote = cpuOnly ? ' (GPU off)' : '';
+  if (!cpuOnly && self.navigator?.gpu) {
     try {
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (adapter && adapter.features.has('shader-f16')) {
+        stage('Preparing Maia on the GPU…');
         const session = await ort.InferenceSession.create(model, { ...opts, executionProviders: ['webgpu'] });
         const infer = makeInfer(session);
+        stage('Testing the GPU…');
         if (await selfTest(infer, codec, check)) return { infer, name: 'GPU', maxBatch: 96 };
         gpuNote = ' (GPU failed self-test)';
         await session.release?.();
@@ -89,12 +99,13 @@ async function createSession(model, codec, check) {
       console.warn('WebGPU failed, using CPU:', err);
     }
   }
+  stage('Preparing Maia on the CPU…');
   const session = await ort.InferenceSession.create(model, { ...opts, executionProviders: ['wasm'] });
   const t = ort.env.wasm.numThreads;
   return { infer: makeInfer(session), name: `CPU · ${t} thread${t > 1 ? 's' : ''}${gpuNote}`, maxBatch: 32 };
 }
 
-function load() {
+function load(cpuOnly = false) {
   if (ready) return ready;
   ready = (async () => {
     const post = (p) => postMessage({ type: 'loading', progress: p });
@@ -106,7 +117,7 @@ function load() {
     ]);
     postMessage({ type: 'starting' });
     const codec = new MaiaCodec(moves);
-    backend = await createSession(model, codec, check);
+    backend = await createSession(model, codec, check, cpuOnly);
     postMessage({ type: 'ready', backend: backend.name });
     pruneCache();
     return { codec, openings };
@@ -129,10 +140,17 @@ self.onmessage = async (e) => {
   const msg = e.data;
   try {
     if (msg.type === 'load') {
-      await load();
+      await load(msg.cpuOnly);
     } else if (msg.type === 'review') {
-      const { codec, openings } = await load();
-      const batcher = new MaiaBatcher(codec, backend.infer, { maxBatch: backend.maxBatch, persist });
+      stage('Loading Maia-3…');
+      const { codec, openings } = await load(msg.cpuOnly);
+      stage('Analyzing…');
+      const batcher = new MaiaBatcher(codec, backend.infer, {
+        maxBatch: backend.maxBatch,
+        persist,
+        // a heartbeat per batch, so the page knows Maia is still working
+        onBatch: () => postMessage({ type: 'heartbeat', positions: batcher.evaluated + batcher.restored }),
+      });
       const started = performance.now();
       const result = await reviewGame(batcher, msg.game, openings, {
         level: msg.level,
@@ -143,6 +161,6 @@ self.onmessage = async (e) => {
       postMessage({ type: 'result', id: msg.id, result });
     }
   } catch (err) {
-    postMessage({ type: 'error', id: msg.id, message: err?.message || String(err) });
+    postMessage({ type: 'error', id: msg.id, fatal: true, message: err?.message || String(err) });
   }
 };
