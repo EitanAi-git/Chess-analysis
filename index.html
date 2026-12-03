@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Maia Game Review</title>
+  <meta name="description" content="Chess game review with brilliant moves, blunders and accuracy, powered by the human-like Maia-3 network running in your browser.">
+  <meta name="theme-color" content="#1f1e1b">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Maia Game Review home">
+      <img src="icons/icon.svg" alt="" width="28" height="28">
+      <span>Maia Game Review</span>
+    </a>
+    <div class="topbar-actions">
+      <span id="engine-status" class="engine-status" title="Maia-3 runs on this device">Maia-3 · not loaded</span>
+      <button id="install-btn" class="btn btn-ghost" hidden>Install app</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ── Import ─────────────────────────────────────────────── -->
+    <section id="import-view" class="import-view">
+      <div class="hero">
+        <h1>Review your chess game</h1>
+        <p>Paste a Chess.com link or a PGN. Every move gets a Chess.com-style grade — Brilliant, Great, Best, Mistake, Miss, Blunder — judged by <strong>Maia-3</strong>, a neural network trained to play and evaluate like humans, running entirely on your device.</p>
+      </div>
+
+      <div class="card import-card">
+        <div class="tabs" role="tablist">
+          <button role="tab" class="tab active" data-tab="link" aria-selected="true">Chess.com link</button>
+          <button role="tab" class="tab" data-tab="pgn" aria-selected="false">PGN</button>
+          <button role="tab" class="tab" data-tab="user" aria-selected="false">My recent games</button>
+        </div>
+
+        <form id="link-form" class="tab-panel" data-panel="link">
+          <label for="link-input">Game link</label>
+          <input id="link-input" type="url" inputmode="url" placeholder="https://www.chess.com/game/live/123456789" autocomplete="off" required>
+          <label for="link-user">Your Chess.com username <span class="muted">(helps find the game)</span></label>
+          <input id="link-user" type="text" placeholder="username" autocomplete="username" autocapitalize="off" spellcheck="false">
+          <button class="btn btn-primary" type="submit">Review game</button>
+        </form>
+
+        <form id="pgn-form" class="tab-panel" data-panel="pgn" hidden>
+          <label for="pgn-input">PGN</label>
+          <textarea id="pgn-input" rows="8" placeholder='[White "You"]&#10;[Black "Opponent"]&#10;&#10;1. e4 e5 2. Nf3 Nc6 3. Bc4 …' spellcheck="false" required></textarea>
+          <div class="row">
+            <button class="btn btn-primary" type="submit">Review game</button>
+            <button class="btn btn-ghost" type="button" id="sample-btn">Try a sample game</button>
+          </div>
+        </form>
+
+        <form id="user-form" class="tab-panel" data-panel="user" hidden>
+          <label for="user-input">Chess.com username</label>
+          <div class="row">
+            <input id="user-input" type="text" placeholder="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+            <button class="btn btn-primary" type="submit">Find games</button>
+          </div>
+          <ul id="game-list" class="game-list"></ul>
+        </form>
+
+        <div class="depth-row">
+          <span>Analysis depth</span>
+          <div class="segmented" role="radiogroup" aria-label="Analysis depth">
+            <label><input type="radio" name="level" value="fast"> Fast</label>
+            <label><input type="radio" name="level" value="standard" checked> Standard</label>
+            <label><input type="radio" name="level" value="deep"> Deep</label>
+          </div>
+        </div>
+        <p id="import-error" class="error" role="alert" hidden></p>
+      </div>
+
+      <p class="fineprint">The first review downloads Maia-3 (about 46 MB) once; after that it works offline. Nothing about your games leaves your device except the request to Chess.com that fetches them.</p>
+    </section>
+
+    <!-- ── Progress ───────────────────────────────────────────── -->
+    <section id="progress-view" class="progress-view" hidden>
+      <div class="card progress-card">
+        <div class="spinner-board" aria-hidden="true"></div>
+        <h2 id="progress-title">Loading Maia-3…</h2>
+        <div class="progress"><div id="progress-bar" class="progress-bar"></div></div>
+        <p id="progress-detail" class="muted"></p>
+        <button id="cancel-btn" class="btn btn-ghost">Cancel</button>
+      </div>
+    </section>
+
+    <!-- ── Review ─────────────────────────────────────────────── -->
+    <section id="review-view" class="review-view" hidden>
+      <div class="board-col">
+        <div class="player-bar" id="top-player"></div>
+        <div class="board-wrap">
+          <div class="evalbar" id="evalbar"><div class="evalbar-fill" id="evalbar-fill"></div><span id="evalbar-label"></span></div>
+          <div id="board"></div>
+        </div>
+        <div class="player-bar" id="bottom-player"></div>
+        <div class="controls">
+          <button class="btn icon-btn" data-nav="start" aria-label="First move">⏮</button>
+          <button class="btn icon-btn" data-nav="prev" aria-label="Previous move">◀</button>
+          <button class="btn icon-btn" data-nav="next" aria-label="Next move">▶</button>
+          <button class="btn icon-btn" data-nav="end" aria-label="Last move">⏭</button>
+          <button class="btn icon-btn" id="flip-btn" aria-label="Flip board">⇅</button>
+          <button class="btn" id="best-btn" aria-pressed="true">Best move</button>
+        </div>
+      </div>
+
+      <aside class="panel">
+        <div class="coach card" id="coach"></div>
+        <div class="card graph-card">
+          <svg id="graph" class="graph" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="Evaluation graph"></svg>
+        </div>
+        <div class="card summary" id="summary"></div>
+        <div class="card moves-card">
+          <ol id="moves" class="moves"></ol>
+        </div>
+        <button id="new-btn" class="btn btn-ghost wide">Review another game</button>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Move judgments by <a href="https://www.maiachess.com" rel="noopener">Maia-3</a> (CSSLab, University of Toronto, GPL-3.0) · not affiliated with Chess.com · <a href="https://github.com/EitanAi-git/Chess-analysis" rel="noopener">source</a>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
