@@ -1,4 +1,5 @@
 import { Board, CLASS_INFO, classIcon } from './board.js';
+import { idbAll, idbDelete, idbPutMany } from './store.js';
 import { parsePgn, pgnFromChessComUrl, recentGames, parseChessComUrl } from './import.js';
 
 const $ = (s) => document.querySelector(s);
@@ -39,6 +40,18 @@ function setError(msg) {
 }
 
 // ── Worker ────────────────────────────────────────────────────────────────
+const ls = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+};
+
+function setProgress(title, frac, detail) {
+  if (title != null) $('#progress-title').textContent = title;
+  if (frac != null) $('#progress-bar').style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+  if (detail != null) $('#progress-detail').textContent = detail;
+}
+
 function getWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -46,20 +59,25 @@ function getWorker() {
     const m = e.data;
     if (m.type === 'loading') {
       $('#engine-status').textContent = `Maia-3 · downloading ${Math.round(m.progress * 100)}%`;
-      if (!$('#progress-view').hidden && pending) {
-        $('#progress-title').textContent = 'Downloading Maia-3…';
-        $('#progress-bar').style.width = `${m.progress * 100}%`;
-        $('#progress-detail').textContent = 'One-time download (≈46 MB). It is stored for offline use.';
-      }
+      if (pending) setProgress('Downloading Maia-3…', m.progress, 'One-time download (≈46 MB), kept on this device for offline use.');
+    } else if (m.type === 'starting') {
+      if (pending) setProgress('Starting Maia-3…', 1, 'Checking whether your GPU can run Maia…');
     } else if (m.type === 'ready') {
-      $('#engine-status').textContent = `Maia-3 · ready (${m.threads} thread${m.threads > 1 ? 's' : ''})`;
+      $('#engine-status').textContent = `Maia-3 · ${m.backend}`;
       $('#engine-status').classList.add('ok');
+      $('#progress-backend').textContent = `Running on ${m.backend}`;
     } else if (m.type === 'progress' && pending) {
-      $('#progress-title').textContent = m.phase === 'Analyzing moves' ? 'Analyzing moves…' : 'Estimating game ratings…';
-      $('#progress-bar').style.width = `${(m.done / m.total) * 100}%`;
-      const elapsed = (performance.now() - pending.started) / 1000;
-      const left = m.done > 3 ? Math.max(0, elapsed / m.done * (m.total - m.done)) : null;
-      $('#progress-detail').textContent = left == null ? 'Maia is thinking…' : `About ${Math.ceil(left)} s left`;
+      if (!pending.firstTick) pending.firstTick = { t: performance.now(), done: m.done };
+      const ft = pending.firstTick;
+      const elapsed = (performance.now() - ft.t) / 1000;
+      const doneSince = m.done - ft.done;
+      const left = doneSince > 4 ? Math.max(0, (elapsed / doneSince) * (m.total - m.done)) : null;
+      setProgress(
+        m.phase === 'Analyzing moves' ? 'Analyzing moves…' : 'Estimating game ratings…',
+        m.done / m.total,
+        left == null ? 'Maia is thinking…' : `About ${formatTime(left)} left`,
+      );
+      $('#progress-backend').textContent = `Running on ${m.backend}`;
     } else if (m.type === 'result' && pending?.id === m.id) {
       pending.resolve(m.result);
     } else if (m.type === 'error') {
@@ -73,17 +91,43 @@ function getWorker() {
   return worker;
 }
 
+function formatTime(s) {
+  s = Math.ceil(s);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  return `${m} min ${String(s % 60).padStart(2, '0')} s`;
+}
+
 let pending = null;
 let nextId = 1;
 function runReview(game, level) {
   return new Promise((resolve, reject) => {
-    pending = { id: nextId++, resolve, reject, started: performance.now() };
+    pending = { id: nextId++, resolve, reject };
     getWorker().postMessage({ type: 'review', id: pending.id, game, level });
   });
 }
 
+// Keep the screen on while Maia works (a sleeping phone pauses the page).
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch { /* not allowed right now */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && pending) keepAwake(true);
+});
+
 // ── Import flow ───────────────────────────────────────────────────────────
-async function startReview(pgnText) {
+const selectedLevel = () => document.querySelector('input[name="level"]:checked').value;
+
+async function startReview(pgnText, level = selectedLevel(), { resumed = false } = {}) {
   setError('');
   let game;
   try {
@@ -93,29 +137,67 @@ async function startReview(pgnText) {
     show('import');
     return;
   }
-  const level = document.querySelector('input[name="level"]:checked').value;
+  // Remember the job: if the app is closed or reloaded, it carries on from
+  // where it stopped (finished positions are stored on the device).
+  ls.set('pending-review', JSON.stringify({ pgn: pgnText, level }));
   show('progress');
-  $('#progress-title').textContent = 'Starting Maia-3…';
-  $('#progress-bar').style.width = '0%';
-  $('#progress-detail').textContent = '';
+  setProgress(resumed ? 'Resuming your review…' : 'Starting Maia-3…', 0,
+    resumed ? 'Positions already analyzed are loaded from this device.' : '');
+  keepAwake(true);
   try {
     review = await runReview(game, level);
     pending = null;
+    ls.del('pending-review');
+    review.pgn = pgnText;
+    review.savedAt = Date.now();
+    saveReview(review);
     openReview();
   } catch (err) {
     pending = null;
     if (err.message !== 'cancelled') setError('Analysis failed: ' + err.message);
     show('import');
+  } finally {
+    keepAwake(false);
   }
 }
 
 $('#cancel-btn').addEventListener('click', () => {
+  ls.del('pending-review');
   worker?.terminate();
   worker = null;
   $('#engine-status').textContent = 'Maia-3 · not loaded';
   $('#engine-status').classList.remove('ok');
   pending?.reject(new Error('cancelled'));
 });
+
+// ── Saved reviews ─────────────────────────────────────────────────────────
+async function saveReview(r) {
+  const key = `${r.savedAt}`;
+  await idbPutMany('reviews', [[key, r]]);
+  renderRecent();
+}
+
+async function renderRecent() {
+  const all = (await idbAll('reviews')).sort((a, b) => b[1].savedAt - a[1].savedAt);
+  // keep the newest 30
+  for (const [k] of all.slice(30)) idbDelete('reviews', k);
+  const box = $('#recent');
+  if (!all.length) { box.hidden = true; return; }
+  box.hidden = false;
+  $('#recent-list').replaceChildren(...all.slice(0, 30).map(([k, r]) => {
+    const li = document.createElement('li');
+    const h = r.headers || {};
+    const acc = (c) => (r.summary?.[c]?.accuracy != null ? r.summary[c].accuracy.toFixed(1) : '–');
+    li.innerHTML = `<button type="button" class="game-item">
+      <span class="gi-main"><strong>${esc(h.White || 'White')}</strong> vs <strong>${esc(h.Black || 'Black')}</strong><br>
+      <span class="muted small">${esc(r.opening?.name || '')}${r.opening ? ' · ' : ''}${new Date(r.savedAt).toLocaleDateString()}</span></span>
+      <span class="gi-acc"><span class="acc-chip w">${acc('w')}</span><span class="acc-chip b">${acc('b')}</span></span></button>
+      <button type="button" class="gi-del" aria-label="Delete this review">✕</button>`;
+    li.querySelector('.game-item').addEventListener('click', () => { review = r; openReview(); });
+    li.querySelector('.gi-del').addEventListener('click', async () => { await idbDelete('reviews', k); renderRecent(); });
+    return li;
+  }));
+}
 
 document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach((t) => {
@@ -201,6 +283,7 @@ $('#user-form').addEventListener('submit', async (e) => {
 
 $('#new-btn').addEventListener('click', () => {
   show('import');
+  renderRecent();
   history.replaceState(null, '', location.pathname);
 });
 
@@ -479,6 +562,26 @@ if ('serviceWorker' in navigator) {
 })();
 
 // Warm up Maia in the background if it is already stored on this device.
-caches?.match?.(new URL('models/maia3_simplified.onnx', location.href).href).then((hit) => {
+caches?.match?.(new URL('models/maia3_webgpu.onnx', location.href).href).then((hit) => {
   if (hit) getWorker().postMessage({ type: 'load' });
 }).catch(() => {});
+
+// ── Startup ───────────────────────────────────────────────────────────────
+(() => {
+  // Analysis depth: remembered; Fast by default on phones without a GPU.
+  const saved = ls.get('level');
+  const phone = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const level = saved || (phone && !navigator.gpu ? 'fast' : 'standard');
+  const radio = document.querySelector(`input[name="level"][value="${level}"]`);
+  if (radio) radio.checked = true;
+  document.querySelectorAll('input[name="level"]').forEach((r) =>
+    r.addEventListener('change', () => ls.set('level', r.value)));
+
+  renderRecent();
+
+  // Carry on with a review the app was closed during.
+  try {
+    const job = JSON.parse(ls.get('pending-review') || 'null');
+    if (job?.pgn) startReview(job.pgn, job.level, { resumed: true });
+  } catch { ls.del('pending-review'); }
+})();

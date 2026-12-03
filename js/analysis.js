@@ -23,13 +23,13 @@ export const CLASSES = [
 ];
 
 export const ANALYSIS_DEPTHS = {
-  fast: { depth: 1, width: [6] },
-  standard: { depth: 2, width: [6, 4] },
-  deep: { depth: 3, width: [7, 4, 3] },
+  fast: { depth: 1, width: [5] },
+  standard: { depth: 2, width: [5, 3] },
+  deep: { depth: 3, width: [6, 4, 2] },
 };
 
 const SEARCH_ELO = 2600; // the strongest Maia: used as the "engine"
-const RATING_GRID = [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600];
+const RATING_GRID = [600, 1000, 1400, 1800, 2200, 2600];
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
 const shortFen = (fen) => fen.split(' ').slice(0, 4).join(' ');
@@ -235,15 +235,24 @@ export async function reviewGame(batcher, game, openings, { level = 'standard', 
     const white = m.color === 'w';
     const self = white ? whiteElo : blackElo;
     const oppo = white ? blackElo : whiteElo;
+    // Maia at the grid ratings around the player's own (always) and at the
+    // whole grid for the rating estimate (moves after the book only).
     const skipGrid = book[i] || scored[i].legal === 1;
-    const grid = skipGrid ? [] : await Promise.all(RATING_GRID.map((e) => batcher.evaluate(m.before, e, oppo)));
-    const own = await batcher.evaluate(m.before, self, oppo);
+    let hi = RATING_GRID.findIndex((e) => e >= self);
+    if (hi <= 0) hi = Math.max(hi, 1);
+    const lo = hi - 1;
+    const needed = skipGrid ? [lo, hi] : RATING_GRID.map((_, g) => g);
+    const evals = [];
+    await Promise.all(needed.map(async (g) => { evals[g] = await batcher.evaluate(m.before, RATING_GRID[g], oppo); }));
     tick('Estimating ratings');
     const probAt = (r) => r.policy.find(([u]) => u === m.lan)?.[1] ?? 1e-4;
+    // Interpolate between the two grid ratings around the player's rating.
+    const t = Math.max(0, Math.min(1, (self - RATING_GRID[lo]) / (RATING_GRID[hi] - RATING_GRID[lo])));
+    const near = t < 0.5 ? evals[lo] : evals[hi];
     return {
-      logLik: grid.map((r) => Math.log(Math.max(probAt(r), 1e-4))),
-      prob: probAt(own),
-      humanMove: own.policy[0],
+      logLik: skipGrid ? [] : evals.map((r) => Math.log(Math.max(probAt(r), 1e-4))),
+      prob: probAt(evals[lo]) * (1 - t) + probAt(evals[hi]) * t,
+      humanMove: near.policy[0],
     };
   }));
 
@@ -347,7 +356,7 @@ export async function reviewGame(batcher, game, openings, { level = 'standard', 
     curve,
     summary,
     level,
-    positions: batcher.evaluated,
+    positions: batcher.evaluated + batcher.restored,
   };
 }
 

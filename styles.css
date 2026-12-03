@@ -269,3 +269,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
   .player-bar { padding-left: 24px; }
   .card { padding: 14px; }
 }
+
+.recent { margin-top: 16px; }
+.recent h2 { font-size: 16px; margin: 0 0 4px; }
+.recent li { display: flex; gap: 6px; align-items: stretch; }
+.recent .game-item { margin-bottom: 6px; }
+.gi-acc { display: flex; gap: 4px; }
+.acc-chip { font-weight: 800; font-size: 13px; border-radius: 5px; padding: 2px 6px; }
+.acc-chip.w { background: #f1f0ec; color: #222; }
+.acc-chip.b { background: #111; color: #fff; border: 1px solid #444; }
+.gi-del { border: 0; background: var(--bg); color: var(--muted); border-radius: 8px; width: 40px; margin-bottom: 6px; cursor: pointer; }
+.gi-del:hover { color: var(--text); background: var(--card-2); }

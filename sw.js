@@ -1,13 +1,13 @@
 // Service worker: offline app shell, cached Maia model, and the
 // cross-origin-isolation headers that let ONNX Runtime use several threads.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = `shell-${VERSION}`;
-const ASSETS = 'assets-v1'; // model + runtime: large, kept across app updates
+const ASSETS = 'assets-v2'; // model + runtime: large, kept across app updates
 
 const SHELL_FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/app.js', 'js/board.js', 'js/import.js', 'js/maia.js', 'js/analysis.js', 'js/worker.js',
-  'vendor/chess.js', 'data/all_moves_maia3.json', 'data/openings.json',
+  'js/app.js', 'js/board.js', 'js/import.js', 'js/maia.js', 'js/analysis.js', 'js/worker.js', 'js/store.js',
+  'vendor/chess.js', 'data/all_moves_maia3.json', 'data/openings.json', 'data/gpu-check.json',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   ...['w', 'b'].flatMap((c) => ['K', 'Q', 'R', 'B', 'N', 'P'].map((p) => `pieces/${c}${p}.svg`)),
 ];

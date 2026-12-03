@@ -94,26 +94,44 @@ export class MaiaCodec {
  * `{ logitsMove: Float32Array(n*4352), logitsValue: Float32Array(n*3) }`.
  */
 export class MaiaBatcher {
-  constructor(codec, infer, { maxBatch = 48 } = {}) {
+  /**
+   * @param persist optional `{ get(key), putMany([[key, value]]) }` storage,
+   *   so positions evaluated before an interruption are not evaluated again.
+   */
+  constructor(codec, infer, { maxBatch = 48, persist = null } = {}) {
     this.codec = codec;
     this.infer = infer;
     this.maxBatch = maxBatch;
+    this.persist = persist;
     this.queue = [];
     this.cache = new Map();
     this.running = false;
-    this.evaluated = 0;
+    this.evaluated = 0; // positions run through the network
+    this.restored = 0; // positions found in storage
   }
 
   evaluate(fen, eloSelf, eloOppo) {
     const key = fen.split(' ').slice(0, 4).join(' ') + '|' + eloSelf + '|' + eloOppo;
     let p = this.cache.get(key);
     if (!p) {
-      p = new Promise((resolve, reject) =>
-        this.queue.push({ fen, eloSelf, eloOppo, resolve, reject }));
+      p = this.lookup(key, fen, eloSelf, eloOppo);
       this.cache.set(key, p);
-      this.schedule();
     }
     return p;
+  }
+
+  async lookup(key, fen, eloSelf, eloOppo) {
+    if (this.persist) {
+      const hit = await this.persist.get(key);
+      if (hit && hit.policy && typeof hit.value === 'number') {
+        this.restored++;
+        return hit;
+      }
+    }
+    return new Promise((resolve, reject) => {
+      this.queue.push({ key, fen, eloSelf, eloOppo, resolve, reject });
+      this.schedule();
+    });
   }
 
   schedule() {
@@ -138,13 +156,14 @@ export class MaiaBatcher {
       });
       try {
         const { logitsMove, logitsValue } = await this.infer(tokens, es, eo, n);
-        jobs.forEach((j, i) =>
-          j.resolve(this.codec.decode(
-            encs[i],
-            logitsMove.subarray(i * MOVE_LOGITS, (i + 1) * MOVE_LOGITS),
-            logitsValue.subarray(i * 3, i * 3 + 3),
-          )));
+        const results = jobs.map((j, i) => this.codec.decode(
+          encs[i],
+          logitsMove.subarray(i * MOVE_LOGITS, (i + 1) * MOVE_LOGITS),
+          logitsValue.subarray(i * 3, i * 3 + 3),
+        ));
+        jobs.forEach((j, i) => j.resolve(results[i]));
         this.evaluated += n;
+        if (this.persist) this.persist.putMany(jobs.map((j, i) => [j.key, results[i]]));
       } catch (err) {
         jobs.forEach((j) => j.reject(err));
       }

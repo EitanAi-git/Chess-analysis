@@ -60,12 +60,19 @@ To deploy it, enable **GitHub Pages** for the repository (Settings → Pages →
 or use any static host. The service worker:
 
 * caches the app, so it installs and runs offline;
-* stores the 46 MB Maia-3 model after the first review;
+* stores the Maia-3 model (46 MB) and ONNX Runtime (22 MB) after the first review;
 * adds the cross-origin-isolation headers that let ONNX Runtime use several CPU threads.
   The page reloads once on the first visit to turn this on.
 
-A Standard review of a 40-move game takes about a minute on a typical laptop. Fast takes about a third
-of that.
+**Speed.** Maia runs on the GPU through WebGPU when the device supports it (fp16 shaders) and
+passes a self-test against known outputs; otherwise it runs on the CPU. On a laptop CPU, a Fast
+review of a 40-move game takes about 20 s. Phones are several times slower on the CPU, which is why
+Fast is the default on phones without WebGPU.
+
+**Interruptions.** Every evaluated position is stored in IndexedDB, and the review in progress is
+remembered. If the app is closed, reloaded or killed in the background, it resumes on the next
+launch and skips the positions it has already done. Finished reviews are saved under "Your reviews".
+The screen is kept awake during analysis.
 
 ### Loading Chess.com games
 
@@ -81,10 +88,12 @@ index.html, styles.css, sw.js, manifest.webmanifest   app shell + PWA
 js/app.js        UI: import, progress, board, coach panel, graph, summary
 js/board.js      chessboard renderer and classification icons
 js/import.js     PGN parsing, Chess.com API, TCN decoding
-js/worker.js     Web Worker: ONNX Runtime + Maia-3 + the review
+js/worker.js     Web Worker: ONNX Runtime (WebGPU or WASM) + Maia-3 + the review
+js/store.js      IndexedDB: cached evaluations and saved reviews
 js/maia.js       Maia-3 encoding/decoding and request batching
 js/analysis.js   search, classification, accuracy, rating estimate
-models/          maia3_simplified.onnx (Maia-3, CSSLab)
+models/          maia3_webgpu.onnx: Maia-3 (CSSLab), with one 257-input Concat split
+                 into a tree of small Concats so it fits WebGPU's binding limits
 vendor/          chess.js (BSD-2), onnxruntime-web (MIT)
 data/            Maia move vocabulary, opening names
 pieces/          cburnett piece set (CC BY-SA 3.0, Colin M.L. Burnett)
