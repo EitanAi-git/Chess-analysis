@@ -77,7 +77,12 @@
         <p id="import-error" class="error" role="alert" hidden></p>
       </div>
 
-      <p class="fineprint">The first review downloads Maia-3 (about 46 MB) once; after that it works offline. Nothing about your games leaves your device except the request to Chess.com that fetches them.</p>
+      <div id="recent" class="card recent" hidden>
+        <h2>Your reviews</h2>
+        <ul id="recent-list" class="game-list"></ul>
+      </div>
+
+      <p class="fineprint">The first review downloads Maia-3 (about 68 MB with its runtime) once; after that it works offline. Nothing about your games leaves your device except the request to Chess.com that fetches them.</p>
     </section>
 
     <!-- ── Progress ───────────────────────────────────────────── -->
@@ -87,6 +92,7 @@
         <h2 id="progress-title">Loading Maia-3…</h2>
         <div class="progress"><div id="progress-bar" class="progress-bar"></div></div>
         <p id="progress-detail" class="muted"></p>
+        <p class="muted small"><span id="progress-backend"></span><br>You can leave the app — progress is saved and the review picks up where it stopped.</p>
         <button id="cancel-btn" class="btn btn-ghost">Cancel</button>
       </div>
     </section>
