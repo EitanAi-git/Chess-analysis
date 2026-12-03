@@ -1,6 +1,6 @@
 // Service worker: offline app shell, cached Maia model, and the
 // cross-origin-isolation headers that let ONNX Runtime use several threads.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = 'assets-v2'; // model + runtime: large, kept across app updates
 
@@ -40,13 +40,17 @@ self.addEventListener('fetch', (e) => {
 
   if (BIG.test(url.pathname)) {
     // Cache first: the model and runtime only change with a new file name.
+    // The response is handed over straight away (so the page sees download
+    // progress) and stored in the background; a failed store never breaks it.
     e.respondWith((async () => {
-      const cache = await caches.open(ASSETS);
-      let res = await cache.match(req, { ignoreSearch: true });
-      if (!res) {
-        res = await fetch(req);
-        if (res.ok) await cache.put(req, res.clone());
-      }
+      let cache = null;
+      try {
+        cache = await caches.open(ASSETS);
+        const hit = await cache.match(req, { ignoreSearch: true });
+        if (hit) return isolate(hit);
+      } catch { /* cache unavailable: just use the network */ }
+      const res = await fetch(req);
+      if (res.ok && cache) e.waitUntil(cache.put(req, res.clone()).catch(() => {}));
       return isolate(res);
     })());
     return;
@@ -57,7 +61,7 @@ self.addEventListener('fetch', (e) => {
     const cache = await caches.open(SHELL);
     try {
       const res = await fetch(req);
-      if (res.ok) cache.put(req, res.clone());
+      if (res.ok) e.waitUntil(cache.put(req, res.clone()).catch(() => {}));
       return isolate(res);
     } catch {
       const hit = await cache.match(req, { ignoreSearch: true })
